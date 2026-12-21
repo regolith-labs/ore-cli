@@ -91,7 +91,7 @@ pub fn run() -> anyhow::Result<()> {
     // 3. Create Address Lookup Table (if not already created)
     let mut cfg = OreConfig::load(); // reload in case it was updated
     if cfg.lookup_table.is_none() {
-        let ore_stake_program: Pubkey = "STkEAu2cEyQp5ktgUauRVq8es6mEP2w6ixw4NEd5tDJ".parse()?;
+        let ore_stake_program: Pubkey = "stakecNP3FpiExZPCgZfqRgumVzi6dNqnfrjwXyTgeH".parse()?;
         let stake_pda = Pubkey::find_program_address(
             &[b"stake", &vector_pubkey.to_bytes()],
             &ore_stake_program,
