@@ -17,7 +17,7 @@ use ore_mint_api::consts::{MINT_ADDRESS, TOKEN_DECIMALS};
 use crate::config::OreConfig;
 use crate::init::to_sdk_instruction;
 use crate::keypair::{load_keypair, falcon_identity, vector_pda};
-const ORE_STAKE_PROGRAM: &str = "STkEAu2cEyQp5ktgUauRVq8es6mEP2w6ixw4NEd5tDJ";
+const ORE_STAKE_PROGRAM: &str = "stakecNP3FpiExZPCgZfqRgumVzi6dNqnfrjwXyTgeH";
 const STAKE_SEED: &[u8] = b"stake";
 const TREASURY_SEED: &[u8] = b"treasury";
 const VESTING_SEED: &[u8] = b"vesting";
@@ -381,4 +381,17 @@ pub fn run_withdraw(amount_str: &str) -> anyhow::Result<()> {
     sign_and_send(&cfg, &identity, &sk, sub_ix)?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stake_program_id_parses_to_current_ore_stake() {
+        let expected: Pubkey = "stakecNP3FpiExZPCgZfqRgumVzi6dNqnfrjwXyTgeH"
+            .parse()
+            .unwrap();
+        assert_eq!(ore_stake_program_id(), expected);
+    }
 }
