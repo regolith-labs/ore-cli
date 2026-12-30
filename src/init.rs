@@ -12,6 +12,8 @@ use spl_associated_token_account::{
 };
 
 use ore_mint_api::consts::MINT_ADDRESS;
+use ore_stake_api::state::{stake_pda, treasury_pda, vesting_pda};
+use ore_stake_api::ID as ORE_STAKE_PROGRAM;
 
 use crate::config::OreConfig;
 use crate::keypair::{save_keypair, vector_pda, wire_pubkey};
@@ -91,30 +93,7 @@ pub fn run() -> anyhow::Result<()> {
     // 3. Create Address Lookup Table (if not already created)
     let mut cfg = OreConfig::load(); // reload in case it was updated
     if cfg.lookup_table.is_none() {
-        let ore_stake_program: Pubkey = "stakecNP3FpiExZPCgZfqRgumVzi6dNqnfrjwXyTgeH".parse()?;
-        let stake_pda = Pubkey::find_program_address(
-            &[b"stake", &vector_pubkey.to_bytes()],
-            &ore_stake_program,
-        ).0;
-        let treasury_pda = Pubkey::find_program_address(&[b"treasury"], &ore_stake_program).0;
-        let vesting_pda = Pubkey::find_program_address(&[b"vesting"], &ore_stake_program).0;
-        let stake_tokens = spl_associated_token_account::get_associated_token_address(&stake_pda, &ore_mint);
-        let instructions_sysvar: Pubkey = "Sysvar1nstructions1111111111111111111111111".parse()?;
-
-        let addresses = vec![
-            vector_pubkey,
-            instructions_sysvar,
-            ore_mint,
-            ata,
-            ore_stake_program,
-            stake_pda,
-            stake_tokens,
-            treasury_pda,
-            vesting_pda,
-            solana_sdk::system_program::id(),
-            spl_token::id(),
-            spl_associated_token_account::id(),
-        ];
+        let addresses = lookup_table_addresses(&vector_pubkey);
 
         let alt_address = crate::lookup_table::create_and_populate(&rpc, &fee_payer, &addresses)?;
         cfg.lookup_table = Some(alt_address.to_string());
@@ -128,6 +107,33 @@ pub fn run() -> anyhow::Result<()> {
     println!("  Address: {vector_pubkey}");
 
     Ok(())
+}
+
+/// Addresses stored in a new wallet's lookup table to compress stake transactions.
+///
+/// Existing tables are reused as they are. A table made for the previous stake
+/// program still compresses the shared accounts enough to fit the packet limit.
+pub fn lookup_table_addresses(vector_pubkey: &Pubkey) -> Vec<Pubkey> {
+    let ore_mint = Pubkey::new_from_array(MINT_ADDRESS.to_bytes());
+    let ata = get_associated_token_address(vector_pubkey, &ore_mint);
+    let stake = stake_pda(*vector_pubkey).0;
+    let stake_tokens = get_associated_token_address(&stake, &ore_mint);
+    let instructions_sysvar = solana_sdk::pubkey!("Sysvar1nstructions1111111111111111111111111");
+
+    vec![
+        *vector_pubkey,
+        instructions_sysvar,
+        ore_mint,
+        ata,
+        ORE_STAKE_PROGRAM,
+        stake,
+        stake_tokens,
+        treasury_pda().0,
+        vesting_pda().0,
+        solana_sdk::system_program::id(),
+        spl_token::id(),
+        spl_associated_token_account::id(),
+    ]
 }
 
 /// Convert a vector-core `solana_instruction::Instruction` to a `solana_sdk::instruction::Instruction`.
@@ -144,5 +150,31 @@ pub fn to_sdk_instruction(ix: solana_instruction::Instruction) -> solana_sdk::in
             })
             .collect(),
         data: ix.data,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lookup_table_targets_current_stake_program() {
+        let program: Pubkey = "stakecNP3FpiExZPCgZfqRgumVzi6dNqnfrjwXyTgeH".parse().unwrap();
+        let wallet = Pubkey::new_from_array([7; 32]);
+        let derive = |seeds: &[&[u8]]| Pubkey::find_program_address(seeds, &program).0;
+        let stake = derive(&[b"stake", wallet.as_ref()]);
+
+        let addresses = lookup_table_addresses(&wallet);
+        assert_eq!(addresses.len(), 12);
+        assert_eq!(
+            addresses[4..9],
+            [
+                program,
+                stake,
+                get_associated_token_address(&stake, &MINT_ADDRESS),
+                derive(&[b"treasury"]),
+                derive(&[b"vesting"]),
+            ]
+        );
     }
 }

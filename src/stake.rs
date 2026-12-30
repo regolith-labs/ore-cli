@@ -13,35 +13,13 @@ use crate::vector::{
 };
 
 use ore_mint_api::consts::{MINT_ADDRESS, TOKEN_DECIMALS};
+use ore_stake_api::instruction::OreStakeInstruction;
+use ore_stake_api::state::{stake_pda, treasury_pda, vesting_pda};
+use ore_stake_api::ID as ORE_STAKE_PROGRAM;
 
 use crate::config::OreConfig;
 use crate::init::to_sdk_instruction;
 use crate::keypair::{load_keypair, falcon_identity, vector_pda};
-const ORE_STAKE_PROGRAM: &str = "stakecNP3FpiExZPCgZfqRgumVzi6dNqnfrjwXyTgeH";
-const STAKE_SEED: &[u8] = b"stake";
-const TREASURY_SEED: &[u8] = b"treasury";
-const VESTING_SEED: &[u8] = b"vesting";
-
-// Instruction discriminators (from ore-stake-api)
-const DEPOSIT_DISC: u8 = 10;
-const WITHDRAW_DISC: u8 = 11;
-const CLAIM_DISC: u8 = 12;
-
-fn ore_stake_program_id() -> Pubkey {
-    ORE_STAKE_PROGRAM.parse().unwrap()
-}
-
-fn stake_pda(authority: &Pubkey) -> Pubkey {
-    Pubkey::find_program_address(&[STAKE_SEED, &authority.to_bytes()], &ore_stake_program_id()).0
-}
-
-fn treasury_pda() -> Pubkey {
-    Pubkey::find_program_address(&[TREASURY_SEED], &ore_stake_program_id()).0
-}
-
-fn vesting_pda() -> Pubkey {
-    Pubkey::find_program_address(&[VESTING_SEED], &ore_stake_program_id()).0
-}
 
 fn format_ore(amount: u64) -> String {
     let whole = amount / 10u64.pow(TOKEN_DECIMALS as u32);
@@ -141,21 +119,44 @@ fn sign_and_send(
     let alt = crate::lookup_table::fetch_alt(&rpc, &alt_address)?;
 
     let recent_blockhash = rpc.get_latest_blockhash()?;
-    let msg = solana_sdk::message::v0::Message::try_compile(
+    let versioned_msg = compile_message(
         &fee_payer.pubkey(),
-        &[sdk_advance, sdk_passthrough],
-        &[alt],
+        sdk_advance,
+        sdk_passthrough,
+        alt,
         recent_blockhash,
     )?;
-    let versioned_msg = solana_sdk::message::VersionedMessage::V0(msg);
     let tx = solana_sdk::transaction::VersionedTransaction::try_new(versioned_msg, &[&fee_payer])?;
 
     crate::tx::send_and_confirm_versioned(&rpc, &tx, "Submitting transaction...")?;
     Ok(())
 }
 
+/// Compile the `[advance, passthrough]` pair into a v0 message. Accounts that
+/// are missing from `alt` stay in the static key list.
+#[allow(deprecated)] // solana_sdk::address_lookup_table is deprecated but functional
+fn compile_message(
+    fee_payer: &Pubkey,
+    advance_ix: solana_sdk::instruction::Instruction,
+    passthrough_ix: solana_sdk::instruction::Instruction,
+    alt: solana_sdk::address_lookup_table::AddressLookupTableAccount,
+    recent_blockhash: solana_sdk::hash::Hash,
+) -> anyhow::Result<solana_sdk::message::VersionedMessage> {
+    let msg = solana_sdk::message::v0::Message::try_compile(
+        fee_payer,
+        &[advance_ix, passthrough_ix],
+        &[alt],
+        recent_blockhash,
+    )?;
+    Ok(solana_sdk::message::VersionedMessage::V0(msg))
+}
+
+// The builders below mirror `ore_stake_api::sdk` but produce the
+// `solana_instruction::Instruction` type that the passthrough builder takes.
+// The unit tests compare each one with its SDK counterpart.
+
 /// Build the ore-stake deposit instruction as a solana_instruction::Instruction
-/// with the Vector PDA as signer/payer (is_signer: false for passthrough).
+/// with the Vector PDA as authority (is_signer: false for passthrough).
 fn build_deposit_ix(
     wallet: &Pubkey,
     fee_payer: &Pubkey,
@@ -164,16 +165,16 @@ fn build_deposit_ix(
     compound_fee_deposit: u64,
 ) -> solana_instruction::Instruction {
     let ore_mint = Pubkey::new_from_array(MINT_ADDRESS.to_bytes());
-    let stake = stake_pda(wallet);
+    let stake = stake_pda(*wallet).0;
     let stake_tokens = get_associated_token_address(&stake, &ore_mint);
     let sender_ata = get_associated_token_address(wallet, &ore_mint);
-    let treasury = treasury_pda();
-    let vesting = vesting_pda();
-    let program_id = ore_stake_program_id();
+    let treasury = treasury_pda().0;
+    let vesting = vesting_pda().0;
+    let program_id = ORE_STAKE_PROGRAM;
 
     // Data: [disc(1), amount(8), compound_fee(8), compound_fee_deposit(8)]
     let mut data = Vec::with_capacity(25);
-    data.push(DEPOSIT_DISC);
+    data.push(OreStakeInstruction::Deposit as u8);
     data.extend_from_slice(&amount.to_le_bytes());
     data.extend_from_slice(&compound_fee.to_le_bytes());
     data.extend_from_slice(&compound_fee_deposit.to_le_bytes());
@@ -201,16 +202,16 @@ fn build_deposit_ix(
 /// Build the ore-stake withdraw instruction as a solana_instruction::Instruction.
 fn build_withdraw_ix(wallet: &Pubkey, amount: u64) -> solana_instruction::Instruction {
     let ore_mint = Pubkey::new_from_array(MINT_ADDRESS.to_bytes());
-    let stake = stake_pda(wallet);
+    let stake = stake_pda(*wallet).0;
     let stake_tokens = get_associated_token_address(&stake, &ore_mint);
     let recipient_ata = get_associated_token_address(wallet, &ore_mint);
-    let treasury = treasury_pda();
-    let vesting = vesting_pda();
-    let program_id = ore_stake_program_id();
+    let treasury = treasury_pda().0;
+    let vesting = vesting_pda().0;
+    let program_id = ORE_STAKE_PROGRAM;
 
     // Data: [disc(1), amount(8)]
     let mut data = Vec::with_capacity(9);
-    data.push(WITHDRAW_DISC);
+    data.push(OreStakeInstruction::Withdraw as u8);
     data.extend_from_slice(&amount.to_le_bytes());
 
     solana_instruction::Instruction {
@@ -235,15 +236,15 @@ fn build_withdraw_ix(wallet: &Pubkey, amount: u64) -> solana_instruction::Instru
 /// Build the ore-stake claim instruction.
 fn build_claim_ix(wallet: &Pubkey, amount: u64) -> solana_instruction::Instruction {
     let ore_mint = Pubkey::new_from_array(MINT_ADDRESS.to_bytes());
-    let stake = stake_pda(wallet);
+    let stake = stake_pda(*wallet).0;
     let recipient_ata = get_associated_token_address(wallet, &ore_mint);
-    let treasury = treasury_pda();
-    let treasury_tokens = get_associated_token_address(&treasury, &ore_mint);
-    let vesting = vesting_pda();
-    let program_id = ore_stake_program_id();
+    let treasury = treasury_pda().0;
+    let treasury_tokens = ore_stake_api::state::treasury_tokens_address();
+    let vesting = vesting_pda().0;
+    let program_id = ORE_STAKE_PROGRAM;
 
     let mut data = Vec::with_capacity(9);
-    data.push(CLAIM_DISC);
+    data.push(OreStakeInstruction::Claim as u8);
     data.extend_from_slice(&amount.to_le_bytes());
 
     solana_instruction::Instruction {
@@ -386,12 +387,142 @@ pub fn run_withdraw(amount_str: &str) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ore_stake_api::sdk;
+    use solana_sdk::hash::Hash;
+    use solana_sdk::message::{AddressLookupTableAccount, VersionedMessage};
+    use solana_sdk::packet::PACKET_DATA_SIZE;
+    use solana_sdk::signature::Signature;
+    use solana_sdk::transaction::VersionedTransaction;
+
+    const CURRENT_PROGRAM: &str = "stakecNP3FpiExZPCgZfqRgumVzi6dNqnfrjwXyTgeH";
+    const LEGACY_PROGRAM: &str = "STkEAu2cEyQp5ktgUauRVq8es6mEP2w6ixw4NEd5tDJ";
+    const IDENTITY: [u8; 32] = [7; 32];
+    // Distinct, multi-byte values catch swapped fields and wrong byte order.
+    const AMOUNT: u64 = 0x0102_0304_0506_0708;
+    const COMPOUND_FEE: u64 = 0x1112_1314_1516_1718;
+    const COMPOUND_DEPOSIT: u64 = 0x2122_2324_2526_2728;
+
+    fn key(s: &str) -> Pubkey {
+        s.parse().unwrap()
+    }
+
+    fn wallet() -> Pubkey {
+        Pubkey::new_from_array(crate::vector::find_vector_pda(&FALCON512, &IDENTITY).0.to_bytes())
+    }
+
+    fn fee_payer() -> Pubkey {
+        Pubkey::new_from_array([9; 32])
+    }
+
+    fn derive(seeds: &[&[u8]], program: &str) -> Pubkey {
+        Pubkey::find_program_address(seeds, &key(program)).0
+    }
+
+    /// Each builder's output paired with the SDK instruction it mirrors.
+    fn cases() -> Vec<(
+        &'static str,
+        solana_instruction::Instruction,
+        solana_sdk::instruction::Instruction,
+    )> {
+        let (w, p) = (wallet(), fee_payer());
+        vec![
+            (
+                "deposit",
+                build_deposit_ix(&w, &p, AMOUNT, COMPOUND_FEE, COMPOUND_DEPOSIT),
+                sdk::deposit(w, p, AMOUNT, COMPOUND_FEE, COMPOUND_DEPOSIT),
+            ),
+            ("withdraw", build_withdraw_ix(&w, AMOUNT), sdk::withdraw(w, AMOUNT)),
+            ("claim", build_claim_ix(&w, u64::MAX), sdk::claim(w, u64::MAX)),
+        ]
+    }
 
     #[test]
-    fn stake_program_id_parses_to_current_ore_stake() {
-        let expected: Pubkey = "stakecNP3FpiExZPCgZfqRgumVzi6dNqnfrjwXyTgeH"
-            .parse()
-            .unwrap();
-        assert_eq!(ore_stake_program_id(), expected);
+    fn program_id_and_pdas_are_current() {
+        assert_eq!(ORE_STAKE_PROGRAM, key(CURRENT_PROGRAM));
+        let w = wallet();
+        // `ore wallet` and `ore stake balance` read through these crate helpers.
+        assert_eq!(stake_pda(w).0, derive(&[b"stake", w.as_ref()], CURRENT_PROGRAM));
+        assert_eq!(treasury_pda().0, derive(&[b"treasury"], CURRENT_PROGRAM));
+        assert_eq!(vesting_pda().0, derive(&[b"vesting"], CURRENT_PROGRAM));
+        for (name, ix, _) in cases() {
+            assert_eq!(to_sdk_instruction(ix).program_id, key(CURRENT_PROGRAM), "{name}");
+        }
+    }
+
+    #[test]
+    fn builders_match_sdk_except_passthrough_signer() {
+        for (name, built, mut expected) in cases() {
+            // The Vector program signs for the wallet PDA through CPI, so the
+            // wallet must not be a transaction-level signer.
+            assert_eq!(expected.accounts[0].pubkey, wallet(), "{name}");
+            assert!(expected.accounts[0].is_signer, "{name}");
+            expected.accounts[0].is_signer = false;
+            assert_eq!(to_sdk_instruction(built), expected, "{name}");
+        }
+    }
+
+    fn table(addresses: Vec<Pubkey>) -> AddressLookupTableAccount {
+        AddressLookupTableAccount { key: Pubkey::new_from_array([5; 32]), addresses }
+    }
+
+    /// The table that `ore init` created before the stake program moved.
+    fn legacy_table() -> AddressLookupTableAccount {
+        let w = wallet();
+        let stake = derive(&[b"stake", w.as_ref()], LEGACY_PROGRAM);
+        table(vec![
+            w,
+            key("Sysvar1nstructions1111111111111111111111111"),
+            MINT_ADDRESS,
+            get_associated_token_address(&w, &MINT_ADDRESS),
+            key(LEGACY_PROGRAM),
+            stake,
+            get_associated_token_address(&stake, &MINT_ADDRESS),
+            derive(&[b"treasury"], LEGACY_PROGRAM),
+            derive(&[b"vesting"], LEGACY_PROGRAM),
+            key("11111111111111111111111111111111"),
+            spl_token::id(),
+            spl_associated_token_account::id(),
+        ])
+    }
+
+    /// Wire size of the signed transaction that `sign_and_send` submits.
+    fn tx_size(sub_ix: solana_instruction::Instruction, alt: AddressLookupTableAccount) -> usize {
+        let signature = [0u8; FALCON512_SIGNATURE_LEN];
+        let advance = create_advance_instruction(&FALCON512, &IDENTITY, &signature);
+        let passthrough = create_passthrough_instruction(&FALCON512, &IDENTITY, &[sub_ix]);
+        let message = compile_message(
+            &fee_payer(),
+            to_sdk_instruction(advance),
+            to_sdk_instruction(passthrough),
+            alt,
+            Hash::default(),
+        )
+        .unwrap();
+        let VersionedMessage::V0(v0) = &message else {
+            panic!("expected a v0 message");
+        };
+        assert_eq!(v0.header.num_required_signatures, 1);
+        assert_eq!(v0.address_table_lookups.len(), 1);
+        let tx = VersionedTransaction { signatures: vec![Signature::default()], message };
+        bincode::serialized_size(&tx).unwrap() as usize
+    }
+
+    #[test]
+    fn transactions_fit_with_legacy_lookup_table() {
+        for (name, ix, _) in cases() {
+            let size = tx_size(ix, legacy_table());
+            assert!(size <= PACKET_DATA_SIZE, "{name}: {size} > {PACKET_DATA_SIZE} bytes");
+        }
+    }
+
+    #[test]
+    fn transactions_fit_with_current_lookup_table() {
+        for (name, ix, _) in cases() {
+            let addresses = crate::init::lookup_table_addresses(&wallet());
+            let current = tx_size(ix.clone(), table(addresses));
+            let legacy = tx_size(ix, legacy_table());
+            assert!(current <= PACKET_DATA_SIZE, "{name}: {current} > {PACKET_DATA_SIZE} bytes");
+            assert!(current < legacy, "{name}: new table does not compress stake accounts");
+        }
     }
 }
