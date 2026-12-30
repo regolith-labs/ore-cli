@@ -2559,9 +2559,9 @@ dependencies = [
 
 [[package]]
 name = "ore-stake-api"
-version = "0.2.5"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "31f3c6db593cb86a3cd519960d242b9f8cbbd3c9738f66d77811e17ce095de5b"
+checksum = "e4e973cfce4f431965f084fc1a291aa3290705692d4f5a915abae8f1283dc0c3"
 dependencies = [
  "bytemuck",
  "num_enum",
@@ -6116,9 +6116,9 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "steel"
-version = "4.0.7"
+version = "4.0.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a30d493ca8e1a17188a195fb21866b3d36df83cb63fadea3ea36729ef8bd4629"
+checksum = "a502eeae92870213ffa548ead271b999e5207a2523794dbdf0255a4793d05e54"
 dependencies = [
  "bytemuck",
  "fixed",
